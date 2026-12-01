@@ -10,4 +10,4 @@
 - [Prometheus 学习](prometheus.md)
 - [Fiber Node Network Connection TLS Configuration Guide](fiber-node-wss-access.md)
 - [基于Terraform+Ansible的Fiber节点压测环境自动化部署.md](基于Terraform+Ansible的Fiber节点压测环境自动化部署.md)
-
+- [Fiber v0.11 V1 数据库迁移运维手册](fiber-v011-upgrade-guide.md)
