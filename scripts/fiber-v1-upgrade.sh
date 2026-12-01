@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fiber v0.11 RC migration helper. Run as the node user, using bash.
+# Fiber v0.11 migration helper. Run as the node user, using bash.
 set -euo pipefail
 umask 077
 MODE="${1:-help}"; shift || true
@@ -14,12 +14,9 @@ need() { command -v "$1" >/dev/null || die "Missing command: $1"; }
 ids() { [[ -f "$1" ]] || die "Missing ID file: $1"; awk 'NF && ($0 !~ /^0x[0-9a-fA-F]+$/ || length($0)!=66) {bad=1} END{exit bad}' "$1" || die "Invalid channel ID in $1"; }
 offline() {
   [[ -x "$FNN" && -f "$STORE/CURRENT" ]] || die "Check FNN and RocksDB path";
-  [[ -n "${SERVICE:-}" ]] || die "Set SERVICE to the exact stopped systemd unit";
-  local state; state=$(systemctl show "$SERVICE" -p ActiveState --value);
-  [[ "$state" == inactive || "$state" == failed ]] || die "Stop $SERVICE first (state: $state)";
-  [[ "$(systemctl show "$SERVICE" -p LoadState --value)" == loaded ]] || die "Unknown service";
-  printf "Binary: %s\nStore: %s\nService: %s\n" "$(realpath "$FNN")" "$(realpath "$STORE")" "$SERVICE" >&2;
-  # The operator must verify the service really uses this store; RocksDB also enforces its lock.
+  [[ "${OFFLINE:-}" == 1 ]] || die "Stop the node and all store users, disable automatic restart, then set OFFLINE=1";
+  printf "Binary: %s\nStore: %s\n" "$(realpath "$FNN")" "$(realpath "$STORE")" >&2;
+  # OFFLINE is an operator assertion, not a process check. RocksDB enforces its own lock.
 }
 case "$MODE" in
   rpc)
@@ -79,12 +76,7 @@ case "$MODE" in
     ok=0; fail=0;
     while IFS= read -r id || [[ -n "$id" ]]; do
       [[ -n "$id" ]] || continue;
-      # Default path retains preview checks; explicit FORCE_ORPHAN=1 bypasses evidence checks on 54669b4.
-      if [[ "${FORCE_ORPHAN:-0}" == 1 ]]; then
-        if "$FNN" drop-v1-channel --store-path "$STORE" --channel-id "$id" --yes; then ok=$((ok+1)); else fail=$((fail+1)); echo "FAILED $id" >&2; fi
-      else
-        if printf "yes\n" | "$FNN" drop-v1-channel --store-path "$STORE" --channel-id "$id"; then ok=$((ok+1)); else fail=$((fail+1)); echo "FAILED $id" >&2; fi
-      fi
+      if printf "yes\n" | "$FNN" drop-v1-channel --store-path "$STORE" --channel-id "$id"; then ok=$((ok+1)); else fail=$((fail+1)); echo "FAILED $id" >&2; fi
     done < <(sort -u "$APPROVED")
     echo "Success=$ok Failed=$fail"; [[ "$fail" -eq 0 ]];
     ;;
