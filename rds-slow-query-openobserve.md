@@ -1,8 +1,8 @@
 # AWS RDS PostgreSQL 慢查询日志采集到 OpenObserve 运维指南
 
-本文介绍如何将 AWS RDS PostgreSQL 的慢查询日志集中采集到 OpenObserve，用于定位慢 SQL、分析查询耗时和排查数据库性能问题。采集端在 EC2 上以 Docker Compose 运行，仅采集日志，不采集数据库 Metrics，不需要新增 PostgreSQL 监控账号，也不需要 Firehose、Lambda 或自行开发采集程序。
+本文介绍如何将 AWS RDS PostgreSQL 的慢查询日志集中采集到 OpenObserve，用于定位慢 SQL、分析查询耗时和排查数据库性能问题。采集端在 EC2 上以 Docker Compose 运行，仅采集日志，不采集数据库 Metrics，不需要新增 PostgreSQL 监控账号。
 
-示例使用 OpenTelemetry Collector Contrib `v0.167.0`，所有区域、实例名、账号 ID、域名和认证信息均为示例，请按实际环境替换。AWS CloudWatch Receiver 的 Logs 稳定性为 Alpha，生产部署前应完成测试环境端到端验证。
+示例使用 OpenTelemetry Collector Contrib `v0.167.0`，所有区域、实例名、账号 ID、域名和认证信息均为示例，请按实际环境替换。
 
 ## 1. 整体架构
 
@@ -53,8 +53,6 @@ flowchart LR
 在 [RDS 控制台](https://console.aws.amazon.com/rds/) 选择目标 Region，进入：
 
 **Databases → 目标 DB instance → Configuration（配置）→ DB parameter group（数据库参数组）**
-
-注意不要将 **Option group（选项组）** 与 DB parameter group 混淆。选项组显示为 `default:postgres-18` 并不代表数据库参数组仍为默认配置。
 
 - 若已经关联自定义参数组，可直接编辑该参数组。
 - 若使用 `default.postgres18` 等不可编辑的默认参数组，则创建与数据库主版本相匹配的自定义 DB parameter group，再通过 **Databases → Modify → DB parameter group** 将其关联到实例。保留原有非默认参数配置。
@@ -210,18 +208,6 @@ sequenceDiagram
     CW-->>OTEL: 已授权的日志事件
 ```
 
-### 4.3 检查 IMDSv2
-
-对于 Docker bridge 网络，进入 EC2 → **Actions → Instance settings → Modify instance metadata options**：
-
-| 配置 | 建议 |
-| --- | --- |
-| Instance metadata service | Enabled |
-| IMDS version | V2 only（token required） |
-| Metadata response hop limit | `2`（Docker bridge 场景） |
-
-AWS SDK 默认凭证链可直接获取实例角色临时凭证，不用在配置中设置 AWS Access Key / Secret Key。共享 EC2 上可能有其他容器利用 IMDS 访问同一角色，应限制不可信容器访问元数据服务，并尽量使用专用实例。修改 IMDS 选项前确认其他应用兼容 IMDSv2。
-
 ## 5. Docker Compose 部署 OpenTelemetry Collector
 
 ### 5.1 创建目录
@@ -283,7 +269,7 @@ Region 填 **RDS 所在区域**，而非 EC2 所在区域。OpenObserve Endpoint
 
 ### 5.4 config.yaml
 
-以下配置针对 `v0.167.0`，使用新组件 ID（`aws_cloudwatch`、`basic_auth`、`otlp_http`），不再使用已弃用的 `batch` Processor。
+以下配置适用于 `v0.167.0`。
 
 ```yaml
 extensions:
@@ -349,7 +335,7 @@ service:
 | `delay: 2m` | 查询窗口延迟，降低 CloudWatch 迟到日志被跳过的概率 |
 | `log_conditions` | 匹配失败即丢弃日志，保留包含 PostgreSQL duration 的事件 |
 | `file_storage` | 保存 Receiver 检查点和 Exporter 发送队列 |
-| `sending_queue.batch` | Exporter 内批量发送，替代已弃用的 Batch Processor |
+| `sending_queue.batch` | Exporter 内批量发送 |
 | `stream-name` | 指定 OpenObserve 日志 Stream |
 
 慢查询耗时阈值由数据库控制，Collector 不再重复判断阈值。此过滤器识别常见 stderr 慢查询格式，保留 `statement` 和扩展查询协议的 `parse / bind / execute` 耗时记录，过滤 Checkpoint 等普通事件。若数据库另行启用了全量 duration 或采样日志，需要调整过滤条件。
@@ -430,7 +416,7 @@ flowchart TD
 
 | 现象 | 原因及处理 |
 | --- | --- |
-| `SHOW log_min_duration_statement` 返回 `-1` | 数据库未生效；检查真实 DB parameter group、Apply status 与连接目标，不要误看 Option group |
+| `SHOW log_min_duration_statement` 返回 `-1` | 数据库未生效；检查真实 DB parameter group、Apply status 与连接目标 |
 | CloudWatch 无慢查询，只有 checkpoint | Checkpoint 是正常后台写盘日志；执行测试 SQL 并检查慢查询参数、日志导出与时间范围 |
 | `ResourceNotFoundException: The specified log group does not exist` | 核对 Region、AWS 账号、完整日志组名，确认非 Aurora 路径误用；修改后重启采集器 |
 | `AccessDeniedException` | 核对 EC2 当前绑定角色、策略 ARN、账号及 Region |
@@ -465,7 +451,7 @@ aws logs filter-log-events \
 
 AWS CLI 无输出时，先去掉 query/table 格式、明确 Region 与账号。以上日期命令适用于 GNU/Linux。
 
-## 8. 日常运维与验收
+## 8. 日常运维
 
 - 在 CloudWatch、OpenObserve 设置符合审计与成本要求的保留期，例如分别 7 天、30 天。CloudWatch 日志写入、存储和 API 调用可能产生费用。
 - 保留 `data/`，定期检查磁盘使用量、队列积压、发送失败及采集延迟；队列与重试均有容量/时限限制，并非无限存储。
@@ -473,16 +459,6 @@ AWS CLI 无输出时，先去掉 query/table 格式、明确 Region 与账号。
 - 更新 Collector 前查看版本变更，保留配置并在停止服务后备份持久化目录。更换 Receiver/Exporter 的组件 ID、Region 或日志组可能改变采集状态的对应关系，需确认队列已排空，避免遗漏或重采。
 - 慢查询可能携带敏感 SQL 字面量或 bind 参数值。限制日志读取权限、使用 HTTPS、按需求设置保留期，并根据数据保护要求评估 `log_parameter_max_length` 与脱敏规则。
 - 如慢查询日志量过大，先提高 `log_min_duration_statement`，并观察 RDS 开销。需要回退时，可停止 Collector 并将参数恢复到修改前的值；不要删除已有日志和持久化状态。关闭 CloudWatch 导出会影响其他日志消费者，应单独评估。
-
-验收清单（先测试，后生产）：
-
-- [ ] 实际数据库参数为 1s，且关联的 DB parameter group 同步。
-- [ ] CloudWatch 能查询到测试慢查询日志。
-- [ ] EC2 使用 IAM Role 临时凭证，未配置长期 AWS 密钥。
-- [ ] Collector 配置校验通过，持续轮询无错误。
-- [ ] OpenObserve 收到慢查询日志，能区分来源、查看 SQL 和耗时；正常 Checkpoint 日志未进入慢查询 Stream。
-- [ ] 验证多行 SQL、扩展协议日志及采集器重启后的行为。
-- [ ] 验证发送失败时的重试、队列和恢复情况，确认 IAM 权限及日志保留期。
 
 ## 9. 参考文档
 
@@ -496,7 +472,6 @@ AWS CLI 无输出时，先去掉 query/table 格式、明确 Region 与账号。
 - [OpenTelemetry AWS CloudWatch Receiver v0.167.0](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.167.0/receiver/awscloudwatchreceiver)
 - [OpenTelemetry Basic Auth Extension v0.167.0](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.167.0/extension/basicauthextension)
 - [OpenTelemetry Filter Processor v0.167.0](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.167.0/processor/filterprocessor)
-- [Collector Batch Processor 迁移说明](https://opentelemetry.io/blog/2026/collector-batching-migration/)
 - [OpenObserve OTLP 日志接入](https://openobserve.ai/docs/ingestion/logs/otlp/)
 
-本文配置依据上述版本文档及采集链路设计整理，部署时请以实际 `validate` 结果和端到端验收为准。
+本文配置依据上述版本文档及采集链路设计整理，部署时以实际 `validate` 结果和日志采集验证为准。
