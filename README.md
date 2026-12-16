@@ -11,3 +11,4 @@
 - [Fiber Node Network Connection TLS Configuration Guide](fiber-node-wss-access.md)
 - [基于Terraform+Ansible的Fiber节点压测环境自动化部署.md](基于Terraform+Ansible的Fiber节点压测环境自动化部署.md)
 - [Fiber v0.11 V1 数据库迁移运维手册](fiber-v011-upgrade-guide.md)
+- [AWS RDS PostgreSQL 慢查询日志采集到 OpenObserve 运维指南](rds-slow-query-openobserve.md)
